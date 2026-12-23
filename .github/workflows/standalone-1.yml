@@ -1,0 +1,45 @@
+name: Standalone v0.1.0-alpha5-t80 prerelease
+on:
+  push:
+    branches: [prerelease/v0.1.0-alpha5-t80-standalone]
+    paths: ['.github/workflows/standalone-1.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish v0.1.0-alpha5-t80
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          tag='v0.1.0-alpha5-t80'
+          target='e27da4f7dac5d93af26b44ae4b0d60acea2aae74'
+          title='UrsusBoot 0.1.0-alpha5 T80 · Nokia XG-040G-MD / MF · Нужны тесты'
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          Две отдельные сборки загрузчика из [одного коммита](https://github.com/Medvedolog/airoha-ursusboot/commit/e27da4f7dac5d93af26b44ae4b0d60acea2aae74). Выбирайте архив строго по маркировке платы. **MD — AN7581, MF — AN7583.**
+          
+          Профили T80 включают постоянный загрузчик, UBI preloader с быстрым сканированием и RAM FIP RECOVERY_SAFE. Это те же сборки, которые использованы в UrsusFlasher R2 и UrsidoRescue test.27. Приложения уже содержат нужные файлы. Подменять их вручную не требуется.
+          
+          Для первой проверки достаточно загрузки RECOVERY_SAFE в оперативную память через UrsidoRescue. Проверьте появление консоли U-Boot, определение NAND и разметку. **Не записывайте RAM FIP в NAND.** Если T80 уже установлен на стенде, особенно полезны логи холодного старта и загрузки UBI.
+          
+          [Сборка](https://github.com/Medvedolog/airoha-ursusboot/actions/runs/50664062407) · [QA](https://github.com/Medvedolog/airoha-ursusboot/actions/runs/50664062429). Сверяйте архивы по SHA256SUMS из Assets. Внутренние списки содержат пути сервера сборки.
+          
+          **Нужны тесты на реальных MD и MF.** Перед любой записью сохраните и проверьте резервную копию своего устройства. Не используйте чужой полный дамп. Ошибка при записи BL2 или FIP может привести к потере загрузки.
+          
+          Сообщите результат в Issues этого репозитория. Укажите модель, NAND, версию стока или разметку и последний успешный шаг. Удалите из логов пароли, токены, MAC, серийные номера и данные ONT. Дампы не публикуйте.
+          NOTES
+          md=UrsusBoot-0.1.0-alpha5-t80-XG-040G-MD.zip
+          mf=UrsusBoot-0.1.0-alpha5-t80-XG-040G-MF.zip
+          gh api "repos/$GH_REPO/actions/artifacts/17382143548/zip" > "$md"
+          gh api "repos/$GH_REPO/actions/artifacts/17382662385/zip" > "$mf"
+          echo "87d246d66c0d792f35836e5b5f1d8bebbf288cef7824cb492a517049c76ef1b5  $md" > SHA256SUMS
+          echo "d52e6efe132c0a878835f322db9aa14b1f4c871934b0be7b801775277839e8c0  $mf" >> SHA256SUMS
+          sha256sum -c SHA256SUMS
+          unzip -tq "$md"
+          unzip -tq "$mf"
+          gh release create "$tag" "$md" "$mf" SHA256SUMS --target "$target" --prerelease --latest=false --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          gh api "repos/$GH_REPO/releases/tags/$tag" --jq '{prerelease:.prerelease,url:.html_url,title:.name,assets:[.assets[]|{name,size,digest}]}'

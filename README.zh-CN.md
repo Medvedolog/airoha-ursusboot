@@ -6,6 +6,12 @@
 
 UrsusBoot 源自 OpenWrt 的 U-Boot 生态，面向特别需要常驻恢复环境的 Airoha 设备。它在有限的引导区空间内集成 WebFailsafe、OpenWrt 镜像识别、UBI 迁移与恢复功能。它是“熊家族”中运行在路由器里的完整小熊：既可与电脑端 UrsusFlasher 配合，也能独立工作。
 
+## 最新公开测试版 — T80（2026-12-20）
+
+[UrsusBoot 0.1.0-alpha5-t80（MD / MF）](https://github.com/Medvedolog/airoha-ursusboot/releases/tag/v0.1.0-alpha5-t80) 与 [UrsusFlasher 0.2.80-dev R2 / test27](https://github.com/Medvedolog/airoha-router-ursusflasher/releases/tag/v0.2.80-r2-test27) 使用相同的 T80 源码提交 `e27da4f7`。T80 不再允许把 OpenWrt 原厂分区布局作为持久 UrsusBoot 下的安装/更新目标；现有原厂布局仍可用于备份、诊断和迁移到 UBI。
+
+已收到用户关于 Nokia XG-040G-MD 原厂固件经 T80 安装成功的报告，但尚未独立核查完整日志和准确的 R2/test27 包版本。**MF、UART 备份及破坏性恢复尚需独立硬件验证。**
+
 ## 为什么需要 UrsusBoot
 
 它的核心价值是：**在约 512 KiB 引导区的限制下，提供通常由更大型恢复环境承担的大部分功能。** 校验镜像、迁移布局、安装 OpenWrt 时，不必先启动 Linux 内核和用户空间。

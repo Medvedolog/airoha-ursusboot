@@ -6,6 +6,16 @@
 
 UrsusBoot grew out of the OpenWrt U-Boot bootloader ecosystem and targets Airoha devices where a small persistent recovery environment is especially valuable. It combines WebFailsafe, OpenWrt image awareness, UBI migration and recovery primitives while staying small enough for constrained boot areas.
 
+## Current public test — T80 (20 December 2026)
+
+**[UrsusBoot 0.1.0-alpha5-t80 — MD / AN7581 and MF / AN7583](https://github.com/Medvedolog/airoha-ursusboot/releases/tag/v0.1.0-alpha5-t80)** is the latest published test build; the matching installer is **[UrsusFlasher 0.2.80-dev R2 / test27](https://github.com/Medvedolog/airoha-router-ursusflasher/releases/tag/v0.2.80-r2-test27)**. The source-of-truth T80 commit is [`e27da4f7`](https://github.com/Medvedolog/airoha-ursusboot/commit/e27da4f7dac5d93af26b44ae4b0d60acea2aae74); both boards use builds from that exact commit.
+
+**T80 storage policy:** stock-layout OpenWrt is no longer an installation/update *target* alongside persistent UrsusBoot: the raw environment can overlap the bootloader eraseblock. Existing stock-layout OpenWrt remains a read-only detection/recovery/migration **source**, and the normal stock-Nokia installation goes to **OpenWrt UBI**.
+
+**Hardware evidence:** operators have reported successful **factory Nokia XG-040G-MD → T80/ OpenWrt** installations. The precise ZIP revisions, NAND variants and complete UART/install logs have not yet been reviewed here, so these are **field reports**, not an independently verified `HW PASS` for the published R2/test27 archive. MF, BootROM, TFTP backup-r1 and destructive recovery paths still need separate hardware acceptance.
+
+[Release and SHA256](https://github.com/Medvedolog/airoha-ursusboot/releases/tag/v0.1.0-alpha5-t80) · [English changelog](CHANGELOG.md) · [Русская история изменений](CHANGELOG.ru.md)
+
 ## Why UrsusBoot
 
 The main advantage is simple: **it provides much of the functionality normally associated with a much larger recovery environment while fitting into an approximately 512 KiB boot-area contract.** No Linux kernel or userspace is required just to validate, migrate and install OpenWrt images.
@@ -100,6 +110,25 @@ defenvs/                  per-board default environments
 - **airoha-ursusboot** (this repository): firmware source-of-truth — UrsusBoot versions (TEST63+), MD/MF board profiles, fast BL2 / preloader provenance, UrsusBoot artifacts.
 - **airoha-router-ursusflasher**: host/orchestrator — backup, transports, readback, diagnostics, OpenWrt payloads and the ONECLICK/EXPERT kit. It pins an exact commit of this repository; MD and MF artifacts must come from that same commit, otherwise the kit build fails closed.
 - **Vanilla U-Boot**: a separate product line (plain OpenWrt U-Boot for the final UBI layout), not built from this framework.
+
+## Everything in BL33
+
+UrsusBoot lives entirely in BL33 (U-Boot proper) — no recovery kernel, initramfs or extra partition. On the Nokia stock layout it fits the stock bootloader window of mtd0 (`0x800..0x7BFFF`): the ROM prefix before it and the Nokia environment at `0x7C000` are untouched and the native BL2 stays. That window (~300 KiB of compressed BL33) holds:
+
+- lwIP networking and the WebFailsafe HTTP server with multi-megabyte RAM uploads;
+- a self-contained RU/EN page with no external assets and a real U-Boot console in the browser;
+- FIT (hashes, board, image class) and FIP validation before any write, with explicit reason codes;
+- the Nokia STOCK -> OpenWrt UBI migration carrying `bosa`/`ri`, with readback and BL2 committed last;
+- transactional bootloader updates (`fip.new` -> verify -> atomic promote, rollback) and repair of a missing/invalid `fip`;
+- an operation log, NAND diagnostics, the Reset latch and LED patterns.
+
+Recovery therefore depends on no kernel, rootfs or UBI content and comes up in seconds. The remaining window is checked by CI on every build (`scripts/ci/check_bl33_budget.py`); at t71 about 91% (MD) and 97% (MF) is used, so every new feature counts.
+
+## Where it sits among WebFailsafe bootloaders
+
+Web recovery in the bootloader is a community idea: **hanwckf** (`bl-mt798x`) and **Yuzhii0718** (its continuation, including TF-A for Airoha), and for Airoha AN7581/AN7583 there is the independent **pbs05** [`uboot-an758x`](https://github.com/pbs05/uboot-an758x) with browser-based recovery, Nokia XG-040G-MD/MF included (its TF-A comes from Ansuel, mkshevetskiy and Yuzhii0718). They cover dozens of boards and have been exercised by a very large user base — UrsusBoot does not claim that.
+
+What UrsusBoot adds is different: it works inside the Nokia stock boot chain without replacing BL2, migrates the flash layout itself while preserving factory data, writes transactionally with rollback, keeps a recovery path no environment can disable, builds reproducibly with `PROVENANCE.json`, and comes with tools — UrsusFlasher and UrsidoRescue — that take a router from stock firmware to OpenWrt and back with a full backup before the first write. The honest price: two supported models and alpha status.
 
 ## Documentation
 
