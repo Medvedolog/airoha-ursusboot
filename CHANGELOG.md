@@ -11,6 +11,241 @@ Evidence labels used here:
 
 **QA PASS and BUILD PASS are not HW PASS.**
 
+## 0.1.0-alpha5-t80 — published 2026-12-20
+
+- **RELEASE / BUILD PASS / QA PASS:** standalone test packages for Nokia XG-040G-MD (AN7581) and XG-040G-MF (AN7583), from the same exact source commit [`e27da4f7`](https://github.com/Medvedolog/airoha-ursusboot/commit/e27da4f7dac5d93af26b44ae4b0d60acea2aae74). [T80 release](https://github.com/Medvedolog/airoha-ursusboot/releases/tag/v0.1.0-alpha5-t80) contains separate MD/MF ZIP files and `SHA256SUMS`; [build](https://github.com/Medvedolog/airoha-ursusboot/actions/runs/50664062407) and [QA](https://github.com/Medvedolog/airoha-ursusboot/actions/runs/50664062429) passed for that source.
+- **T80 policy:** prohibit installing/updating OpenWrt stock-layout as a persistent UrsusBoot write target. Keep existing stock-layout as a diagnostic, backup and migration source only; route normal Nokia STOCK installations to canonical OpenWrt UBI. This avoids overwriting the persistent bootloader through the stock-layout `u-boot-env` eraseblock.
+- **Kit synchronization:** [UrsusFlasher 0.2.80-dev R2 / test27](https://github.com/Medvedolog/airoha-router-ursusflasher/releases/tag/v0.2.80-r2-test27) pins the same T80 source commit for both MD and MF. UrsusBoot and UrsidoRescue release archives are separate artifacts; do not flash RAM recovery FIP persistently.
+- **Hardware evidence as of 2026-12-23:** successful stock Nokia XG-040G-MD installations with T80 have been reported by operators. Exact R2/test27 asset identity and logs have not been independently reviewed; categorize as **USER-REPORTED SUCCESS / HW EVIDENCE PENDING**, **not** release-wide `HW PASS`. MF, UART backup-r1 and destructive rescue require separate hardware validation.
+
+## 0.1.0-alpha5-t79 (branch `dev/ursusboot-http-backup`)
+
+Two more console findings from the hardware run. The streaming backup is still
+exactly t77.
+
+- **A vanished WebSocket peer held the console slot forever (409).** A peer that
+  disappears without FIN or RST (closed window, dead cable, sleeping PC) leaves
+  the single `ursus_ws` slot occupied, and an idle console sends nothing that
+  would make TCP notice, so every later connect got
+  `409 another live WebSocket console is already attached` until `ursusweb`
+  was restarted on the UART. `ursus_ws_service()` now pings every 10 s and drops
+  a peer that has sent nothing for 60 s (`URSUS_WS_PEER_DEAD`). Time the main
+  loop spent blocked in a command (`mtd read`, `loadx`) does not count as the
+  peer's silence, so a healthy client is not dropped after a long command.
+  UrsusFlasher answers pings (it always did).
+- **`help` repeated the product version on every row.** Five command usage lines
+  (`ursusupdate`, `ursusweb`, `ursusubiboot`, `ursusstockboot`, `ursusdispatch`)
+  began with `UrsusBoot <version>`, which made the whole list noisy. The version
+  stays in `version` and in the banner. The MD/MF board-policy transform that
+  rewrites two of those lines was updated to match, and `qa.sh` now rejects a
+  version in any `U_BOOT_CMD` usage text.
+- Includes the t78 fix below.
+- Evidence: SOURCE + repo QA (every new guard fails when its property is broken).
+  No build, no hardware.
+
+## 0.1.0-alpha5-t78 (branch `dev/ursusboot-http-backup`)
+
+A one-line firmware fix found on the first hardware run of t77. Nothing else
+changes; the streaming backup is exactly t77.
+
+- **Erasing a typed character printed the text `\b \b`.** The UART/WebSocket
+  shell (`ursus_uart_shell_poll()`) echoed a deleted character (Backspace or
+  Ctrl-U) with `printf("\\b \\b")`. The doubled backslash is the two-character
+  text backslash-b, not the BS byte, so the live console showed
+  `dfdf\b \b\b \b` instead of erasing. Now `printf("\b \b")`. UrsusFlasher
+  0.2.77 already repairs this text on the host side, so t77 is usable with it;
+  t78 removes the cause. `scripts/qa.sh` asserts the C string.
+- **Known, not changed here:** a Ctrl-C (0x03) received at the idle shell prompt
+  stops WebFailsafe (`ursus_stop`), which drops the WebSocket console and the
+  HTTP server until `ursusweb` is run again on the UART. UrsusFlasher 0.2.77
+  therefore asks for a second Ctrl-C at the idle prompt.
+- Evidence: SOURCE only until a build and a device run.
+
+## 0.1.0-alpha5-t77 (branch `dev/ursusboot-http-backup`)
+
+The read catalog and UBI volume streaming, and a corrected design for the
+streaming backup itself.
+
+- **The t76 design had a re-entrancy defect, fixed here.** t76 produced each
+  span of a backup from inside the lwIP `tcp_sent`/`tcp_poll` callbacks. Since
+  t74 `board_schedule_poll()` pumps lwIP from `schedule()`, which the SPI-NAND
+  driver calls between pages, so the NAND read a callback started could be
+  interrupted by a *nested* `tcp_sent` on the same connection. That nested call
+  started a second refill on the same buffer and offset; the outer read then
+  advanced the offset a second time, skipping a span. A nested `tcp_err` or
+  close (a peer reset arriving mid-read, the ordinary way a long download ends)
+  freed the connection and its buffer under the read that was still filling it.
+  Found by reading the t74 yield path, not by a failing run; **t76 must not be
+  used for backups.**
+- The body is now produced by `ursus_dl_service()`, called from the main loop
+  next to `ursus_console_service_pending()`, and it is the only caller of the
+  refill. The callbacks only queue and acknowledge. A teardown that lands while
+  a flash read owns the connection (`dl_busy`) only marks it dead; the read
+  finishes the teardown when it returns. `scripts/qa.sh` asserts that no
+  callback reads flash and that both teardown paths defer.
+- `GET /api/backup/catalog` lists the live NAND MTD devices (name, root device,
+  absolute offset in the root, size, erase and page size, whole device or
+  partition) and, when UBI is attached, its volumes (name, id, static or
+  dynamic, size). The offset is found by walking the parent chain, so a client
+  can turn a partition into an `offset`/`size` range on the whole device
+  without a console. The catalog does no flash I/O. It comes from the live lists, not
+  a hard-coded map: reading a wrong range is harmless, so a read path needs no
+  proven per-model partition table. On a Nokia stock layout it shows the DTS
+  partitions (`bl2`/`ubi`), not the named stock partitions, which do not exist
+  as MTD devices there; any range of the whole device is still readable with
+  `offset`/`size`.
+- `GET /api/backup/ubi/<volume>` streams one UBI volume whole. The volume is
+  opened and closed around each read and never held between passes, because
+  `ubi detach` from the expert console is not refused while a volume is open
+  and a descriptor kept across passes could dangle. The device and the volume's
+  size are re-checked on every pass, so a change under the stream aborts it
+  instead of producing a wrong file. A volume with an interrupted-update marker
+  is refused. No change to `cmd/ubi.c`: the read uses `ubi_read()` directly, so
+  the per-call `Read N bytes from volume` line never appears.
+- A stream that makes no progress for 60 s is aborted, and state-changing
+  requests are refused only while flash is still being read, so a peer that
+  stops reading cannot hold the flash and lock out a reboot for as long as TCP
+  takes to give up.
+- One stream at a time. While the live WebSocket console is connected every
+  other HTTP request, these included, is refused (`ursus_ws_is_active()`), so a
+  client must close the console before downloading.
+- HTTP status lines for these paths now carry the right reason phrase (404 and
+  500 used to say `Conflict`).
+- Evidence: **QA PASS** and **BUILD PASS**, run `36539542258` on
+  `92857c50ace4a69b0978dbce214464e747a66680`, MD artifact `11021240150`, MF
+  artifact `11022310688`. BL33 against t76: MD 270314 -> 272184 (+1870 B, 54.2
+  KiB free), MF 270938 -> 272649 (+1711 B, 58.7 KiB free); against t75: +2928 B
+  and +2492 B.
+- **HW PENDING.** No device has served a byte through this path yet.
+
+## 0.1.0-alpha5-t76 (branch `dev/ursusboot-http-backup`)
+
+> **Superseded by t77. Do not use for backups:** its refill ran inside lwIP
+> callbacks and is not safe against the `board_schedule_poll()` re-entrancy
+> described under t77. The BUILD PASS below proves only that it compiled and
+> fit.
+
+Streaming NAND backup over the recovery HTTP server, so a dump needs neither a
+RAM staging buffer nor a second transport.
+
+- `GET /api/backup/mtd/<name>[?offset=&size=]` sends the ECC-corrected main
+  area of any live MTD device or partition straight into the HTTP response.
+  The body is produced from flash as TCP drains it (16 KiB per refill, never
+  spanning an eraseblock), so the whole 256 MiB chip streams in one request
+  with no RAM staging and no DRAM-size precondition. `Content-Length` is the
+  requested span, so a browser or `curl` gets a plain file with a progress bar.
+- A bad eraseblock is emitted as `0xFF` and keeps its physical span, which is
+  the format UrsusFlasher's F5 archives already use. OOB, OTP and the real
+  content of bad blocks are not part of this format; it restores main-area
+  data on compatible geometry and is not a forensic copy of the chip.
+- The range must be eraseblock-aligned and inside the device, the name must be
+  a live MTD device, and the request is refused while a UBI migration, a UBI
+  update or a FIP update is active. Nothing on this path erases or writes.
+- A read error aborts the TCP connection instead of truncating the body, so a
+  short backup cannot be mistaken for a complete one.
+- Why it replaces the previous shape: the T75 `tftpput` route staged 8 MiB at a
+  time through RAM and needed a TFTP receiver on the PC, which is 32 round
+  trips for a whole chip, a UDP port through the operator's firewall and a
+  verified 128 MiB of DRAM. `tftpput` stays for explicit expert RAM exports;
+  backups no longer depend on it.
+- Credit where it is due: streaming the backup out of the HTTP server, and
+  `0xFF` for bad eraseblocks, follow **pbs05** [`uboot-an758x`](https://github.com/pbs05/uboot-an758x)
+  (`net/lwip/httpd.c`, `fs_read_custom`). UrsusBoot's own code is separate — see
+  `docs/CREDITS.md` — but the idea is theirs and it is the better one.
+- UBI volume streaming is deliberately not in this step: `ubi_volume_read()`
+  prints a line per call, so it needs a quiet variant first. MTD streaming
+  already covers whole-chip and per-partition dumps.
+- Review fixes before any device ran it: a client reset (closed tab, Ctrl-C)
+  left the MTD device pinned and the buffer lost because the `tcp_err` path
+  freed the connection without releasing the backup; and the range check
+  `offset + size > size` could wrap on u64 values from the query string. Both
+  are fixed and guarded in `scripts/qa.sh`.
+- Evidence: **QA PASS** and **BUILD PASS**, run `36492426186` on
+  `2b14dd8cc5f72a19681b11822a24fd2341d68f1f`, MD artifact `11003014132`, MF
+  artifact `11003138301`. BL33 cost against t75 (`1b30854c`): MD 269256 ->
+  270314 (+1058 B, 56.0 KiB free), MF 270157 -> 270938 (+781 B, 60.4 KiB free).
+- **HW PENDING.** No device has served a byte through this path yet.
+
+## 0.1.0-alpha5-t75 (branch `test75-tftpput`)
+
+- `tftpput <RAM-address> <size-hex> <PC-IP>:[port:]<filename>` sends a specified RAM
+  range to a PC TFTP server. This is a deliberate expert command, not an
+  automatic NAND dump or a WebFailsafe HTTP download. The operator must first
+  place the exact bytes in RAM and know their length. No flash is written.
+- The lwIP backend implements the command for both MD and MF. Its TFTP client
+  borrows the live WebFailsafe netif when entered over the WebSocket console,
+  without stopping Ethernet on return. An exhausted data retry is reported as
+  failure rather than as a successful transfer. Profile contracts require
+  `CONFIG_CMD_TFTPPUT` and the compiled command name.
+- **SOURCE. QA/BUILD/HW pending until the corresponding exact runs.**
+
+## 0.1.0-alpha5-t73 (branch `test63`)
+
+BL33 size diet: UrsusBoot lives in BL33 and on the stock layout must fit the
+Nokia bootloader window (`scripts/ci/check_bl33_budget.py`). At t71 MF used
+96.5% (11.4 KiB left) and MD 90.6%.
+
+- New fragment `config/ursusboot-size.cfg` for MD and MF disables what
+  nothing in UrsusBoot, its default env, WebFailsafe, UrsusFlasher or
+  UrsidoRescue uses: UBIFS (left on MF, already forbidden on MD: -30 KiB),
+  GPT/part/EFI partitions, DHCP/SNTP, elf/booti/imxtract/unlz4/loads,
+  askenv/editenv/source/random/uuid/smc/strings, long command help,
+  FIT_VERBOSE, SHA512, and on MD standard boot/VBE/bootflow/ubiblock/block
+  cache/NAND test commands. The same options were removed from
+  `ursusboot-common.cfg`.
+- Kept on purpose and now required by the profiles: `hash` (MF UART
+  recovery runs `hash sha256`), crc32, cmp, loadb/x/y, tftpboot, wget+dns,
+  ubi (+rename), itest/setexpr/iminfo/bootm, mii; `CONFIG_LZMA` is now
+  explicit (FIP validation) - it used to arrive only via UBIFS on MF.
+- Local builds with the real fragment pipeline (LZMA BL33): MD 299889 ->
+  266162 (-33 KiB, ~60 KiB free), MF 320001 -> 263685 (-55 KiB, ~68 KiB free).
+- WebFailsafe diagnostics show the UBI layout: a *UBI volumes* row lists
+  every user volume (id, name, used / reserved size, static marker) and the
+  free PEB count — the number that decides whether `fip.new` fits. Status
+  JSON gains `ubi_vols` ([name,id,reserved_pebs,used_bytes,type]). Shown only
+  while UBI is attached; cost < 1 KiB of LZMA BL33.
+- Environment reset keeps `ethaddr` always (a device property);
+  `rootfs_data_max` only when migrating an UrsusBoot env. `ursus_env_rev=73`
+  (t72 envs are migrated).
+- **HW PENDING.**
+
+## 0.1.0-alpha5-t72 (branch `test63`)
+
+Vanilla -> UrsusBoot reverse path (XG-040G-MD HW report): after restoring an
+UrsusBoot FIP over Vanilla through UART, UrsusBoot loaded the environment
+Vanilla had saved in `ubootenv`/`ubootenv2`. Its `bootcmd` replaced
+`ursusdispatch`, so boot-held Reset, the red LED and WebFailsafe never ran and
+Vanilla's autoboot/TFTP recovery (`Autoboot in 3 seconds`, TFTP of the
+initramfs) took over. Mirror image of the t64 Vanilla-with-UrsusBoot-env stop.
+
+- Environment ownership: UrsusBoot's default env now carries
+  `ursus_env_rev=72`. From `main_loop()` before `preboot`/`bootcmd` (a direct
+  hook: `CONFIG_EVENT` is off on MF) the loaded env is checked:
+  - same revision: nothing;
+  - no revision and `bootcmd` is not `ursusdispatch`: **FOREIGN** (Vanilla/
+    stock), full reset to UrsusBoot defaults;
+  - UrsusBoot env of another revision (pre-t72 envs have `ursusdispatch` but
+    no revision): **MIGRATE**, reset keeping `rootfs_data_max` (written by the
+    STOCK->UBI migration) and `ethaddr` (stock-layout MAC fallback).
+  The reset is in RAM only (`URSUS_ENV_RESET scope=RAM flash_env=UNCHANGED`):
+  saving at boot would let an UrsusBoot loaded into RAM over UART overwrite
+  Vanilla's own environment; UrsusBoot's own writes persist it.
+  Consequence: a foreign environment stays on flash until UrsusBoot's first
+  own `saveenv` (STOCK->UBI migration, `rootfs_data_max`); anything reading
+  the flash env meanwhile (OpenWrt `fw_printenv`/`fw_setenv`) sees it. Tools
+  that switch UrsusBoot <-> Vanilla should invalidate `ubootenv`/`ubootenv2`
+  themselves (Vanilla has no such guard).
+- Stock layout: UrsusBoot keeps its environment only in UBI, so on the Nokia
+  stock layout it never reads the Nokia env (mtd0 0x7C000); it runs on its
+  compiled defaults and `ethaddr` falls back to the driver's random MAC (the
+  factory MAC in the stock `ri` partition is not read yet - planned).
+- Recovery no longer depends on the environment: if `bootcmd` does not run
+  `ursusdispatch` and Reset is held, `ursusdispatch` is run directly
+  (`URSUS_ENV_BOOTCMD_BYPASS`), so a hand-edited `bootcmd` cannot disable
+  boot-held Reset -> WebFailsafe.
+- Local full `u-boot.bin` builds (OpenWrt gcc 14.4) clean for both the MD and
+  the MF tree; the hook is linked as a strong symbol in both. **HW PENDING.**
+
 ## 0.1.0-alpha5-t71 (branch `test63`)
 
 Review fixes for the t70 UBI boot-FIP repair.
